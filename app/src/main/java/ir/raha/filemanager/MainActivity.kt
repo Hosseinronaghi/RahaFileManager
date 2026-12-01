@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Raha File Manager", style = MaterialTheme.typography.headlineMedium)
-                    Text("نسخه آزمایشی 0.2.0 — مرور فایل‌های مجاز")
+                    Text("نسخه آزمایشی — مرور فایل‌های مجاز")
                     Button(onClick = { picker.launch(null) }) { Text("انتخاب پوشه با مجوز سیستم") }
                     AdbPanel()
                     Text("Android/data: دسترسی تضمین‌شده نیست.")
@@ -87,24 +87,51 @@ fun AdbPanel() {
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("ADB: قطع") }
     var busy by remember { mutableStateOf(false) }
+    var connected by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val manager = remember { lazy { AdbDiagnostics() } }
+    var manager by remember { mutableStateOf(lazy { AdbDiagnostics() }) }
     DisposableEffect(Unit) { onDispose { if (manager.isInitialized()) runCatching { manager.value.close() } } }
     fun run(task: () -> String) {
         busy = true
         scope.launch {
             try { status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { task() } }
-            catch (e: Exception) { status = "خطا: ${e.javaClass.simpleName}: ${e.message}" }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { status = "خطا: ${e.javaClass.simpleName}" }
             finally { busy = false }
         }
     }
     OutlinedTextField(pairingPort, { pairingPort = it }, label = { Text("پورت Pairing") }, singleLine = true)
     OutlinedTextField(code, { code = it }, label = { Text("کد شش رقمی") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-    Button(enabled = !busy, onClick = { val c = code; val p = pairingPort; code = ""; run { "Pairing: ${manager.value.pairLocal(p.toInt(), c)}" } }) { Text("جفت‌سازی") }
+    Button(enabled = !busy && !connected && (pairingPort.toIntOrNull() ?: 0) in 1..65535 && code.matches(Regex("[0-9]{6}")), onClick = { val c = code; val p = pairingPort; code = ""; run { "Pairing: ${manager.value.pairLocal(p.toInt(), c)}" } }) { Text("جفت‌سازی") }
     OutlinedTextField(debugPort, { debugPort = it }, label = { Text("پورت Wireless debugging") }, singleLine = true)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(enabled = !busy, onClick = { val p = debugPort; run { "Connection: ${manager.value.connectLocal(p.toInt())}" } }) { Text("اتصال") }
-        Button(enabled = !busy, onClick = { run { manager.value.probe() } }) { Text("آزمون خواندن") }
+        Button(enabled = !busy && !connected && (debugPort.toIntOrNull() ?: 0) in 1..65535, onClick = {
+            val p = debugPort.toInt()
+            busy = true
+            scope.launch {
+                try {
+                    connected = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { manager.value.connectLocal(p) }
+                    status = if (connected) "ADB: متصل" else "ADB: اتصال ناموفق"
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { status = "خطای اتصال: ${e.javaClass.simpleName}" }
+                finally { busy = false }
+            }
+        }) { Text("اتصال") }
+        Button(enabled = !busy && connected, onClick = { run { manager.value.probe() } }) { Text("آزمون خواندن") }
     }
+    OutlinedButton(enabled = !busy && manager.isInitialized(), onClick = {
+        busy = true
+        scope.launch {
+            try {
+                val old = manager
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { old.value.close() }
+                manager = lazy { AdbDiagnostics() }
+                connected = false
+                status = "ADB: قطع"
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { status = "خطای قطع اتصال: ${e.javaClass.simpleName}" }
+            finally { busy = false }
+        }
+    }) { Text("قطع اتصال") }
     Text(status, modifier = Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState()))
 }
