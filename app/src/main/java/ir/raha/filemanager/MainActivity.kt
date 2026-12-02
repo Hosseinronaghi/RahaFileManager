@@ -100,6 +100,8 @@ fun AdbPanel() {
             finally { busy = false }
         }
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    PortDiscovery(context, !busy && !connected, { pairingPort = it.toString() }, { debugPort = it.toString() })
     OutlinedTextField(pairingPort, { pairingPort = it }, label = { Text("پورت Pairing") }, singleLine = true)
     OutlinedTextField(code, { code = it }, label = { Text("کد شش رقمی") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
     Button(enabled = !busy && !connected && (pairingPort.toIntOrNull() ?: 0) in 1..65535 && code.matches(Regex("[0-9]{6}")), onClick = { val c = code; val p = pairingPort; code = ""; run { "Pairing: ${manager.value.pairLocal(p.toInt(), c)}" } }) { Text("جفت‌سازی") }
@@ -178,4 +180,59 @@ private fun AdbBrowser(manager: AdbDiagnostics, connectionBusy: Boolean) {
                 })
         }
     }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun PortDiscovery(context: android.content.Context, enabled: Boolean, onPair: (Int) -> Unit, onConnect: (Int) -> Unit) {
+    var scanning by remember { mutableStateOf(false) }
+    val pairCallback by rememberUpdatedState(onPair)
+    val connectCallback by rememberUpdatedState(onConnect)
+    DisposableEffect(scanning) {
+        val nsd = context.getSystemService(android.net.nsd.NsdManager::class.java)
+        val listeners = mutableListOf<android.net.nsd.NsdManager.DiscoveryListener>()
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val active = java.util.concurrent.atomic.AtomicBoolean(true)
+        if (scanning && nsd != null) {
+            for (type in listOf("_adb-tls-pairing._tcp.", "_adb-tls-connect._tcp.")) {
+                val listener = object : android.net.nsd.NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(serviceType: String) {}
+                    override fun onDiscoveryStopped(serviceType: String) {}
+                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                    override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                    override fun onServiceLost(serviceInfo: android.net.nsd.NsdServiceInfo) {}
+                    override fun onServiceFound(serviceInfo: android.net.nsd.NsdServiceInfo) {
+                        runCatching {
+                            nsd.resolveService(serviceInfo, object : android.net.nsd.NsdManager.ResolveListener {
+                                override fun onResolveFailed(info: android.net.nsd.NsdServiceInfo, errorCode: Int) {}
+                                override fun onServiceResolved(info: android.net.nsd.NsdServiceInfo) {
+                                    val host = info.host ?: return
+                                    val local = host.isLoopbackAddress || runCatching {
+                                        java.net.NetworkInterface.getByInetAddress(host) != null
+                                    }.getOrDefault(false)
+                                    if (local && info.port in 1..65535) handler.post {
+                                        if (active.get()) {
+                                            if (type.contains("pairing")) pairCallback(info.port) else connectCallback(info.port)
+                                        }
+                                    }
+                                }
+                            })
+                        }
+                    }
+                }
+                runCatching { nsd.discoverServices(type, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, listener) }
+                    .onSuccess { listeners.add(listener) }
+            }
+            handler.postDelayed({ if (active.get()) scanning = false }, 15000)
+        }
+        onDispose {
+            active.set(false)
+            handler.removeCallbacksAndMessages(null)
+            listeners.forEach { listener -> runCatching { nsd?.stopServiceDiscovery(listener) } }
+        }
+    }
+    OutlinedButton(enabled = enabled, onClick = { scanning = !scanning }) {
+        Text(if (scanning) "توقف جست‌وجو" else "شناسایی خودکار پورت‌ها")
+    }
+    if (scanning) Text("جست‌وجوی سرویس محلی؛ ورود دستی پورت نیز ممکن است.")
 }
