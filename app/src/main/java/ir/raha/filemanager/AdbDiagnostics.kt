@@ -39,6 +39,32 @@ class AdbDiagnostics : AbsAdbConnectionManager() {
         require(port in 1..65535)
         return connect("127.0.0.1", port)
     }
+    data class Entry(val name: String, val directory: Boolean)
+    fun listFolder(path: String): List<Entry> {
+        require(path == "/sdcard/Android/data" || path == "/sdcard/Android/obb" ||
+            path.startsWith("/sdcard/Android/data/") || path.startsWith("/sdcard/Android/obb/"))
+        require(path.split('/').none { it == "." || it == ".." } && !path.contains('\u0000'))
+        val quoted = "'" + path.replace("'", "'\\''") + "'"
+        val command = "cd $quoted && find . -mindepth 1 -maxdepth 1 -type d -print0 && printf '\\000' && find . -mindepth 1 -maxdepth 1 ! -type d -print0 && printf '\\000RAHA_OK\\000'"
+        val bytes = openStream("shell:$command").use { stream ->
+            val input = stream.openInputStream()
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                require(out.size() + n <= 8 * 1024 * 1024) { "Directory listing too large" }
+                out.write(buffer, 0, n)
+            }
+            out.toString("UTF-8")
+        }
+        val parts = bytes.split('\u0000')
+        check(parts.lastOrNull { it.isNotEmpty() } == "RAHA_OK") { "Cannot read directory" }
+        val separator = parts.indexOf("")
+        check(separator >= 0)
+        return parts.take(separator).map { Entry(it.removePrefix("./"), true) } +
+            parts.drop(separator + 1).takeWhile { it.isNotEmpty() }.map { Entry(it.removePrefix("./"), false) }
+    }
     fun probe(): String = listOf("id", "ls -ld /sdcard/Android/data", "ls -ld /sdcard/Android/obb", "ls /sdcard/Android/data").joinToString("\n\n") { command ->
         openStream("shell:$command").use { stream ->
             val input = stream.openInputStream()
