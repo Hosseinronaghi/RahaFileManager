@@ -134,4 +134,48 @@ fun AdbPanel() {
         }
     }) { Text("قطع اتصال") }
     Text(status, modifier = Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState()))
+    if (connected) AdbBrowser(manager.value, busy)
+}
+
+@Composable
+private fun AdbBrowser(manager: AdbDiagnostics, connectionBusy: Boolean) {
+    var path by remember { mutableStateOf("/sdcard/Android/data") }
+    var entries by remember { mutableStateOf(emptyList<AdbDiagnostics.Entry>()) }
+    var error by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(manager, path, refresh, connectionBusy) {
+        if (connectionBusy) return@LaunchedEffect
+        loading = true
+        entries = emptyList()
+        error = ""
+        try {
+            entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                manager.listFolder(path).sortedWith(compareByDescending<AdbDiagnostics.Entry> { it.directory }.thenBy { it.name })
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { error = "خواندن پوشه ناموفق: ${e.javaClass.simpleName}" }
+        finally { loading = false }
+    }
+    Row {
+        TextButton(enabled = !loading && !connectionBusy, onClick = { path = "/sdcard/Android/data" }) { Text("Data") }
+        TextButton(enabled = !loading && !connectionBusy, onClick = { path = "/sdcard/Android/obb" }) { Text("OBB") }
+        TextButton(enabled = !loading && !connectionBusy, onClick = { refresh++ }) { Text("بازخوانی") }
+    }
+    Text(path)
+    if (path.count { it == '/' } > 3) {
+        TextButton(enabled = !loading && !connectionBusy, onClick = { path = path.substringBeforeLast('/') }) { Text("پوشه بالاتر") }
+    }
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+    if (!loading && error.isEmpty() && entries.isEmpty()) Text("پوشه خالی است")
+    LazyColumn(Modifier.height(260.dp)) {
+        items(entries) { entry ->
+            ListItem(headlineContent = { Text(entry.name) },
+                supportingContent = { Text(if (entry.directory) "پوشه" else "فایل") },
+                modifier = Modifier.clickable(enabled = entry.directory && !loading && !connectionBusy) {
+                    path += "/" + entry.name
+                })
+        }
+    }
 }
